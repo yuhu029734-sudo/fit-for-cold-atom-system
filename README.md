@@ -41,7 +41,7 @@ An interactive, publication-ready Python desktop and CLI analysis suite for cold
 Python 3.8+ with `numpy`, `scipy`, `matplotlib`, `Pillow`, and `tkinter` (standard with desktop Python):
 
 ```bash
-git clone https://github.com/<your-username>/fit-for-cold-atom-system.git
+git clone https://github.com/yuhu029734-sudo/fit-for-cold-atom-system.git
 cd fit-for-cold-atom-system
 pip install -r requirements.txt
 ```

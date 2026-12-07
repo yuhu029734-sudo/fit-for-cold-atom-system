@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fit-for-cold-atom-system"
+version = "1.0.0"
+description = "Interactive cold-atom optical imaging and dynamical fitting suite for MOT fluorescence loading/lifetime and 3-frame absorption/TOF thermometry."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.8"
+authors = [
+  { name = "Huy", email = "pellowyusuf62@gmail.com" },
+]
+keywords = ["cold-atoms", "mot-loading", "absorption-imaging", "tof-thermometry", "physics-ui"]
+dependencies = [
+  "numpy>=1.21",
+  "scipy>=1.7",
+  "matplotlib>=3.5",
+  "Pillow>=9.0",
+]
+
+[project.scripts]
+cold-atom-fit = "cold_atom_fit.launcher_hub:main"
+cold-atom-loading = "cold_atom_fit.mot_loading_ui:main"
+cold-atom-tof = "cold_atom_fit.absorption_tof_ui:main"
+
+[tool.setuptools.packages.find]
+include = ["cold_atom_fit*"]

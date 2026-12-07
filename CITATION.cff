@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "Fit for Cold Atom System"
+message: "If you use this software in your cold-atom experiments or publications, please cite it as below."
+type: software
+authors:
+  - name: "Huy"
+    email: "pellowyusuf62@gmail.com"
+license: MIT
+version: "1.0.0"
+date-released: "2026-12-07"
+keywords:
+  - cold atoms
+  - magneto-optical trap
+  - absorption imaging
+  - time-of-flight thermometry
+  - fluorescence imaging
+  - optical depth
+  - rubidium-87
+  - cesium-133

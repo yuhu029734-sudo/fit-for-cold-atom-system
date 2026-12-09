@@ -24,6 +24,7 @@ from cold_atom_fit.absorption_tof_core import (
     analyze_single_absorption_triplet,
     effective_cross_section,
 )
+from cold_atom_fit.frequency_scan_core import analyze_frequency_scan_folder
 from cold_atom_fit.mot_loading_core import analyze_folder, fit_time_curve
 
 
@@ -108,6 +109,48 @@ def generate_absorption_tof_dataset(out_dir: Path, species: str = "133Cs", seed:
     return out_dir
 
 
+def generate_frequency_scan_dataset(
+    out_dir: Path,
+    *,
+    species: str = "87Rb",
+    freqs_mhz=(-18.0, -15.0, -12.0, -9.0, -6.0, -3.0, 0.0),
+    repeats: int = 3,
+    seed: int = 2026,
+):
+    """Create a realistic MOT cooling-frequency scan (7 freqs x 3 repeats x 3 frames = 63 BMPs)."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    h, w = 220, 260
+    yy, xx = np.mgrid[0:h, 0:w]
+    mag = 0.88
+    p_eff = 6.0e-6 / mag
+    sigma = effective_cross_section(species, polarization="isotropic")
+
+    shot_id = 0
+    for f_mhz in freqs_mhz:
+        # Realistic MOT loading optimum around -11.5 MHz detuning (peak OD ~ 3.2, Mean OD ~ 1.4)
+        n_mean = 1.80e7 * math.exp(-((f_mhz + 11.5) ** 2) / (2.0 * 4.6 ** 2)) + 0.18e7
+        sx_mean = 34.0 + 0.35 * abs(f_mhz + 11.5)
+        sy_mean = 28.0 + 0.28 * abs(f_mhz + 11.5)
+        for rep in range(1, repeats + 1):
+            shot_id += 1
+            n_shot = max(0.08e7, n_mean * (1.0 + rng.normal(0.0, 0.06)))
+            sx_px = max(8.0, sx_mean * (1.0 + rng.normal(0.0, 0.03)))
+            sy_px = max(8.0, sy_mean * (1.0 + rng.normal(0.0, 0.03)))
+            od_peak = (n_shot * sigma) / (2.0 * math.pi * sx_px * sy_px * p_eff ** 2)
+            od = od_peak * np.exp(
+                -(((xx - 130.0) ** 2) / (2.0 * sx_px ** 2) + ((yy - 110.0) ** 2) / (2.0 * sy_px ** 2))
+            )
+            dark = 13.0 + rng.normal(0.0, 0.35, size=(h, w))
+            light = dark + 205.0 + rng.normal(0.0, 0.5, size=(h, w))
+            atoms = dark + 205.0 * np.exp(-od) + rng.normal(0.0, 0.5, size=(h, w))
+            prefix = f"scan_{shot_id:02d}_f{f_mhz:+.0f}MHz_r{rep}"
+            for tag, arr in (("atoms", atoms), ("light", light), ("dark", dark)):
+                Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8)).save(out_dir / f"{prefix}_{tag}.bmp")
+    return out_dir
+
+
 def generate_all_demo_datasets(base_dir: Path) -> Path:
     base_dir = Path(base_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +158,7 @@ def generate_all_demo_datasets(base_dir: Path) -> Path:
     generate_mot_loading_dataset(base_dir / "mot_loading_dt_0.4s", dt_s=0.4, n_frames=25, tau_s=2.40, t0_s=0.80, seed=43)
     generate_single_absorption_dataset(base_dir / "single_absorption_87Rb", seed=7)
     generate_absorption_tof_dataset(base_dir / "absorption_tof_133Cs", species="133Cs", seed=123)
+    generate_frequency_scan_dataset(base_dir / "frequency_scan_mot_87Rb", species="87Rb", seed=2026)
     return base_dir
 
 
@@ -275,7 +319,118 @@ def render_docs_assets():
         ax_tof.legend(loc="upper left", framealpha=0.9)
         fig_tof.savefig(assets_dir / "tof_thermometry_fit.png", dpi=220, bbox_inches="tight")
         plt.close(fig_tof)
-        print("Rendered 4 showcase assets into:", assets_dir)
+
+        # 5. absorption_mean_od.png
+        fig_od, axes_od = plt.subplots(2, 2, figsize=(11.2, 7.8), constrained_layout=True)
+        fig_od.suptitle("Atom Cloud Mean OD Analysis (87Rb, M = 0.88, Exp = 200 us, Gain = 1.0)", fontsize=13.5, fontweight="bold")
+        im_od = axes_od[0, 0].imshow(roi_od, cmap="inferno", origin="upper", aspect="auto", extent=[x0_r, x1_r, y1_r, y0_r])
+        axes_od[0, 0].plot(gx, gy, "w+", markersize=10, markeredgewidth=1.8, label="Cloud Center")
+        axes_od[0, 0].add_patch(
+            Ellipse((gx, gy), width=4.0 * sx, height=4.0 * sy, fill=False, edgecolor="#00f5d4", linewidth=2.0, linestyle="--", label=r"$2\sigma$ Mean-OD Region")
+        )
+        axes_od[0, 0].legend(loc="upper right", framealpha=0.86)
+        axes_od[0, 0].set_title(f"(a) 2D Optical Depth Map (Mean OD = {abs_res['mean_od']:.4f})")
+        axes_od[0, 0].set_xlabel("x (pixel)")
+        axes_od[0, 0].set_ylabel("y (pixel)")
+        fig_od.colorbar(im_od, ax=axes_od[0, 0], fraction=0.046, pad=0.04, label="Optical Depth (OD)")
+
+        axes_od[0, 1].plot(xv, roi_od[iy, :], "o", color="#1f77b4", markersize=3.5, alpha=0.75, label="Measured X Profile")
+        axes_od[0, 1].plot(xd, bg + amp * np.exp(-((xd - cx) ** 2) / (2.0 * sx ** 2)), "-", color="#1f77b4", linewidth=2.0, label=rf"Gaussian Fit ($\sigma_x={abs_res['sigma_x_um']:.1f}\ \mu$m)")
+        axes_od[0, 1].axhline(bg + abs_res["mean_od"], color="#26a269", linestyle="--", linewidth=1.6, label=f"Mean OD = {abs_res['mean_od']:.3f}")
+        axes_od[0, 1].set_title("(b) Horizontal OD Cross-Section")
+        axes_od[0, 1].set_xlabel("ROI x (pixel)")
+        axes_od[0, 1].set_ylabel("Optical Depth (OD)")
+        axes_od[0, 1].grid(True, linestyle=":", alpha=0.5)
+        axes_od[0, 1].legend(loc="best", framealpha=0.88)
+
+        axes_od[1, 0].plot(yv, roi_od[:, ix], "s", color="#d62728", markersize=3.5, alpha=0.75, label="Measured Y Profile")
+        axes_od[1, 0].plot(yd, bg + amp * np.exp(-((yd - cy) ** 2) / (2.0 * sy ** 2)), "-", color="#d62728", linewidth=2.0, label=rf"Gaussian Fit ($\sigma_y={abs_res['sigma_y_um']:.1f}\ \mu$m)")
+        axes_od[1, 0].axhline(bg + abs_res["mean_od"], color="#26a269", linestyle="--", linewidth=1.6, label=f"Mean OD = {abs_res['mean_od']:.3f}")
+        axes_od[1, 0].set_title("(c) Vertical OD Cross-Section")
+        axes_od[1, 0].set_xlabel("ROI y (pixel)")
+        axes_od[1, 0].set_ylabel("Optical Depth (OD)")
+        axes_od[1, 0].grid(True, linestyle=":", alpha=0.5)
+        axes_od[1, 0].legend(loc="best", framealpha=0.88)
+
+        axes_od[1, 1].axis("off")
+        axes_od[1, 1].set_title("(d) Mean OD & Acquisition Diagnostics")
+        diag_lines = [
+            "Shot: shot_01_atoms",
+            "-" * 42,
+            f"Atom Cloud Mean OD (2-sigma):   {abs_res['mean_od']:.4f}",
+            f"Atom Number N (Gauss Fit):      {abs_res['atom_number_gauss']:.3e}",
+            f"Atom Number N (ROI Direct Sum): {abs_res['atom_number_sum']:.3e}",
+            f"Cloud Size (sigma_x, sigma_y):  ({abs_res['sigma_x_um']:.1f}, {abs_res['sigma_y_um']:.1f}) um",
+            f"2D Gaussian Fit R^2:            {abs_res['r2']:.4f}",
+            "-" * 42,
+            "Optical Model:    Standard Beer-Lambert",
+            "ROI Saturation:   Light 0.00%, Atoms 0.00%",
+            "3-Frame Check:    PASS (Clean 3-frame triplet)",
+        ]
+        axes_od[1, 1].text(
+            0.04, 0.92, "\n".join(diag_lines), transform=axes_od[1, 1].transAxes, va="top", ha="left",
+            fontsize=10.2, family="monospace",
+            bbox=dict(boxstyle="round,pad=0.55", facecolor="#f8f9fa", edgecolor="#c0c7d0", linewidth=1.1),
+        )
+        fig_od.savefig(assets_dir / "absorption_mean_od.png", dpi=220, bbox_inches="tight")
+        plt.close(fig_od)
+
+        # 6. frequency_scan_mot.png
+        scan_res = analyze_frequency_scan_folder(
+            demo_dir / "frequency_scan_mot_87Rb",
+            layout="flat_consecutive",
+            freq_mode="step",
+            f0=-18.0,
+            df=3.0,
+            repeats=3,
+            species="87Rb",
+            polarization="isotropic",
+            pixel_size_um=6.0,
+            magnification=0.88,
+        )
+        agg_n = scan_res["agg_atom_number"]
+        agg_od = scan_res["agg_mean_od"]
+        fig_sc, (ax_n, ax_od) = plt.subplots(2, 1, figsize=(9.4, 7.2), sharex=True, constrained_layout=True)
+        fig_sc.suptitle("Frequency Scan Optimization: Atom Number & Mean OD (87Rb, R = 3 Repeats)", fontsize=13.5, fontweight="bold")
+
+        for ax, agg, ylabel, title, color, scale in (
+            (ax_n, agg_n, r"Atom Number $N$ ($\times 10^6$)", "(a) Atom Number vs Cooling Frequency (Mean +/- SEM)", "#1a5fb4", 1e-6),
+            (ax_od, agg_od, "Mean Optical Depth (OD)", "(b) Atom Cloud Mean OD vs Cooling Frequency (Mean +/- SEM)", "#c01c28", 1.0),
+        ):
+            rx, ry = [], []
+            for fv, grp in zip(agg["frequencies"], agg["raw_groups"]):
+                for v in grp:
+                    rx.append(fv)
+                    ry.append(v * scale)
+            ax.scatter(rx, ry, s=26, color=color, alpha=0.35, edgecolors="none", label="Individual Repeats")
+            ax.errorbar(
+                agg["frequencies"],
+                np.asarray(agg["means"]) * scale,
+                yerr=np.asarray(agg["sems"]) * scale,
+                fmt="o-",
+                color=color,
+                linewidth=2.0,
+                markersize=6.2,
+                capsize=4.5,
+                capthick=1.5,
+                elinewidth=1.5,
+                label="Mean +/- SEM (R = 3)",
+            )
+            ax.axvline(
+                agg["best_frequency"],
+                color="#26a269",
+                linestyle="--",
+                linewidth=1.6,
+                label=rf"Optimal $f_{{\mathrm{{opt}}}} = {agg['best_frequency']:g}\ \mathrm{{MHz}}$",
+            )
+            ax.set_title(title, fontsize=12)
+            ax.set_ylabel(ylabel)
+            ax.grid(True, linestyle=":", alpha=0.55)
+            ax.legend(loc="best", framealpha=0.9)
+        ax_od.set_xlabel("Frequency (MHz)")
+        fig_sc.savefig(assets_dir / "frequency_scan_mot.png", dpi=220, bbox_inches="tight")
+        plt.close(fig_sc)
+        print("Rendered 6 showcase assets into:", assets_dir)
     finally:
         shutil.rmtree(REPO_ROOT / "tmp_work", ignore_errors=True)
 

@@ -174,6 +174,56 @@ class AbsorptionAndTofPhysicsTests(unittest.TestCase):
             self.assertAlmostEqual(summary["tof_fit"]["tx_uk"], t_true_uk, delta=2.5)
             self.assertAlmostEqual(summary["tof_fit"]["ty_uk"], t_true_uk, delta=2.5)
 
+    def test_mean_od_invariance_modified_beer_lambert_and_progressive_callback(self):
+        with tempfile.TemporaryDirectory(dir=str(TMP_BASE)) as td:
+            folder = Path(td)
+            h, w = 260, 320
+            yy, xx = np.mgrid[0:h, 0:w]
+            od_peak_true = 1.40
+            sx, sy = 22.0, 18.0
+            od_true = od_peak_true * np.exp(-((xx - 160.0) ** 2 / (2.0 * sx ** 2) + (yy - 130.0) ** 2 / (2.0 * sy ** 2)))
+            dark = np.full((h, w), 10.0)
+            light = dark + 190.0
+            atoms = dark + 190.0 * np.exp(-od_true)
+
+            for tag, arr in (("atoms", atoms), ("light", light), ("dark", dark)):
+                Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8)).save(folder / f"s01_{tag}.bmp")
+                Image.fromarray(np.clip(np.rint(arr), 0, 255).astype(np.uint8)).save(folder / f"s02_{tag}.bmp")
+
+            res_small = analyze_single_absorption_triplet(
+                folder / "s01_atoms.bmp",
+                folder / "s01_light.bmp",
+                folder / "s01_dark.bmp",
+                roi_half_size=70,
+            )
+            res_large = analyze_single_absorption_triplet(
+                folder / "s01_atoms.bmp",
+                folder / "s01_light.bmp",
+                folder / "s01_dark.bmp",
+                roi_half_size=120,
+            )
+            expected_mean_od = od_peak_true * (1.0 - math.exp(-2.0)) / 2.0
+            self.assertAlmostEqual(res_small["mean_od"], expected_mean_od, delta=0.04)
+            self.assertAlmostEqual(res_small["mean_od"], res_large["mean_od"], delta=0.02)
+            self.assertEqual(res_small["triplet_warnings"], [])
+
+            res_mod = analyze_single_absorption_triplet(
+                folder / "s01_atoms.bmp",
+                folder / "s01_light.bmp",
+                folder / "s01_dark.bmp",
+                i_sat_counts=400.0,
+            )
+            self.assertGreater(res_mod["mean_od"], res_small["mean_od"] + 0.05)
+
+            streamed = []
+            analyze_absorption_tof_folder(
+                folder,
+                times_ms=[2.0, 4.0],
+                on_record=lambda idx, total, rec, _smap, _frames: streamed.append((idx, total, rec["mean_od"])),
+            )
+            self.assertEqual(len(streamed), 2)
+            self.assertEqual([s[0] for s in streamed], [0, 1])
+
 
 class AbsorptionTofUiTests(unittest.TestCase):
     def setUp(self):
@@ -242,7 +292,7 @@ class AbsorptionTofUiTests(unittest.TestCase):
                 app.update()
                 self.assertAlmostEqual(app._tof_fit["tx_uk"] / tx_before, 4.0, delta=1e-3)
 
-                for view_key in ("overview", "frame_detail", "tof_temp", "tof_atoms", "gravity"):
+                for view_key in ("overview", "od_analysis", "frame_detail", "tof_temp", "tof_atoms", "gravity"):
                     app.view_var.set(view_key)
                     app._refresh_current_view()
                     app.update()
@@ -250,9 +300,105 @@ class AbsorptionTofUiTests(unittest.TestCase):
                     app.fig.savefig(out_png, dpi=150, bbox_inches="tight")
                     self.assertGreater(out_png.stat().st_size, 5000)
 
+                # Verify 3-frame trigger gap warning (30 ms < 50 ms safe minimum)
+                app.cam_trig_gap_var.set("30")
+                app.recompute_physics_only()
+                app.update()
+                self.assertIn("30", app.warning_var.get())
+                app.cam_trig_gap_var.set("1500")
+                app.recompute_physics_only()
+                app.update()
+                self.assertNotIn("Trigger-interval", app.warning_var.get())
+
                 out_csv = out_dir / "tof_results.csv"
                 app._export_csv_to_path(out_csv)
                 self.assertGreater(out_csv.stat().st_size, 300)
+            finally:
+                app.destroy()
+
+    def test_gui_frequency_scan_progressive_errorbars_and_live_monitor(self):
+        from examples.generate_demo_datasets import generate_frequency_scan_dataset
+
+        with tempfile.TemporaryDirectory(dir=str(TMP_BASE)) as td:
+            base = Path(td)
+            scan_dir = generate_frequency_scan_dataset(
+                base / "scan_demo",
+                freqs_mhz=(-18.0, -15.0, -12.0, -9.0, -6.0),
+                repeats=3,
+                seed=77,
+            )
+            live_dir = base / "live_incoming"
+            live_dir.mkdir(parents=True)
+            out_dir = base / "out_scan"
+            out_dir.mkdir(parents=True)
+
+            app = AbsorptionTofAnalyzerApp(lang="en")
+            app.withdraw()
+            try:
+                app.work_mode_var.set("freq_scan")
+                app._on_work_mode_changed()
+                app.folder_var.set(str(scan_dir))
+                app.f0_var.set("-18.0")
+                app.df_var.set("3.0")
+                app.repeats_var.set("3")
+                app.start_analysis()
+
+                deadline = time.time() + 25.0
+                while app._analyzing and time.time() < deadline:
+                    app.update()
+                    time.sleep(0.02)
+                app.update()
+                self.assertFalse(app._analyzing)
+                self.assertEqual(len(app._physics_records), 15)
+                self.assertAlmostEqual(app._scan_agg_n["best_frequency"], -12.0, delta=3.1)
+                self.assertAlmostEqual(app._scan_agg_od["best_frequency"], -12.0, delta=3.1)
+
+                # Switch error bar SEM -> SD and enable optional Lorentzian fit
+                app.errbar_var.set("SD")
+                app.lorentz_fit_var.set(True)
+                app.recompute_physics_only()
+                app.update()
+                self.assertTrue(app._scan_lorentz_n.get("success", False))
+
+                # Render both Dual and Single-Y frequency scan views + Mean OD view
+                for sy_idx, suffix in ((0, "dual"), (2, "mean_od")):
+                    app.scan_y_box.current(sy_idx)
+                    app._on_scan_y_selected()
+                    app.view_var.set("freq_scan")
+                    app._refresh_current_view()
+                    app.update()
+                    png = out_dir / f"freq_{suffix}.png"
+                    app.fig.savefig(png, dpi=140, bbox_inches="tight")
+                    self.assertGreater(png.stat().st_size, 5000)
+
+                summary_csv = out_dir / "freq_summary.csv"
+                app._export_csv_to_path(summary_csv)
+                csv_text = summary_csv.read_text(encoding="utf-8-sig")
+                self.assertIn("sem_atom_number", csv_text)
+                self.assertIn("sem_mean_od", csv_text)
+
+                # Live Folder Monitor: stream 2 incoming triplets dynamically into live_dir
+                app.lorentz_fit_var.set(False)
+                app.folder_var.set(str(live_dir))
+                app.f0_var.set("-12.0")
+                app.df_var.set("2.0")
+                app.repeats_var.set("1")
+                app.start_live_monitor()
+                self.assertTrue(app._live_monitoring)
+
+                # Copy 2 triplets from scan_demo one after another
+                src_files = sorted(scan_dir.glob("*.bmp"))
+                for f in src_files[:6]:
+                    shutil.copy2(f, live_dir / f.name)
+
+                deadline_live = time.time() + 10.0
+                while len(app._physics_records) < 2 and time.time() < deadline_live:
+                    app.update()
+                    time.sleep(0.05)
+                app.update()
+                self.assertGreaterEqual(len(app._physics_records), 2)
+                app.stop_live_monitor()
+                self.assertFalse(app._live_monitoring)
             finally:
                 app.destroy()
 

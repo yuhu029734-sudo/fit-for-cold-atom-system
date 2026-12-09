@@ -30,6 +30,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cold_atom_fit.camera_guard import CAMERA_PRESETS, validate_capture_timing
 from cold_atom_fit.i18n import SUPPORTED_LANGS, tr
 from cold_atom_fit.mot_loading_core import (
     DEFAULT_BORDER_WIDTH,
@@ -128,6 +129,11 @@ class FluorescenceAnalyzerApp(tk.Tk):
         default_dir = initial_dir.strip() if initial_dir else ""
         self.dir_var = tk.StringVar(value=default_dir)
         self.dt_var = tk.StringVar(value=str(DEFAULT_DT_SECONDS))
+        self.cam_preset_var = tk.StringVar(value="MV-UB31GC")
+        self.cam_fps_var = tk.StringVar(value="108")
+        self.cam_exp_us_var = tk.StringVar(value="200")
+        self.cam_min_gap_ms_var = tk.StringVar(value="50")
+        self.warning_var = tk.StringVar(value="")
         self.mode_var = tk.StringVar(value="")
         self.metric_var = tk.StringVar(value="")
         self.delay_var = tk.BooleanVar(value=True)
@@ -198,6 +204,34 @@ class FluorescenceAnalyzerApp(tk.Tk):
         dt_entry.bind("<Return>", lambda _e: self._on_dt_updated())
         self.refit_btn = ttk.Button(dt_row, command=self._on_dt_updated, state=tk.DISABLED)
         self.refit_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        cam_row1 = ttk.Frame(self.card_load)
+        cam_row1.pack(fill=tk.X, pady=(0, 3))
+        self.lbl_cam = ttk.Label(cam_row1)
+        self.lbl_cam.pack(side=tk.LEFT)
+        self.cam_box = ttk.Combobox(
+            cam_row1, textvariable=self.cam_preset_var, values=list(CAMERA_PRESETS.keys()), state="readonly", width=11
+        )
+        self.cam_box.pack(side=tk.LEFT, padx=(4, 6))
+        self.cam_box.bind("<<ComboboxSelected>>", self._on_camera_preset_selected)
+        self.lbl_fps = ttk.Label(cam_row1)
+        self.lbl_fps.pack(side=tk.LEFT)
+        fps_entry = ttk.Entry(cam_row1, textvariable=self.cam_fps_var, width=5)
+        fps_entry.pack(side=tk.LEFT, padx=(3, 0), fill=tk.X, expand=True)
+        fps_entry.bind("<Return>", lambda _e: self._check_camera_timing_warning())
+
+        cam_row2 = ttk.Frame(self.card_load)
+        cam_row2.pack(fill=tk.X, pady=(0, 5))
+        self.lbl_exp_us = ttk.Label(cam_row2)
+        self.lbl_exp_us.pack(side=tk.LEFT)
+        exp_entry = ttk.Entry(cam_row2, textvariable=self.cam_exp_us_var, width=6)
+        exp_entry.pack(side=tk.LEFT, padx=(3, 6))
+        exp_entry.bind("<Return>", lambda _e: self._check_camera_timing_warning())
+        self.lbl_mintrig = ttk.Label(cam_row2)
+        self.lbl_mintrig.pack(side=tk.LEFT)
+        mintrig_entry = ttk.Entry(cam_row2, textvariable=self.cam_min_gap_ms_var, width=5)
+        mintrig_entry.pack(side=tk.LEFT, padx=(3, 0), fill=tk.X, expand=True)
+        mintrig_entry.bind("<Return>", lambda _e: self._check_camera_timing_warning())
 
         mode_row = ttk.Frame(self.card_load)
         mode_row.pack(fill=tk.X, pady=(0, 4))
@@ -311,6 +345,8 @@ class FluorescenceAnalyzerApp(tk.Tk):
 
         summary_entry = ttk.Entry(self.info_frame, textvariable=self.summary_var, state="readonly")
         summary_entry.pack(fill=tk.X)
+        self.warn_label = ttk.Label(self.info_frame, textvariable=self.warning_var, foreground="#c01c28", wraplength=920)
+        self.warn_label.pack(anchor=tk.W, pady=(2, 0))
 
         self.slider_bar = ttk.Frame(right, padding=(6, 2))
         self.slider_bar.pack(side=tk.TOP, fill=tk.X)
@@ -352,6 +388,10 @@ class FluorescenceAnalyzerApp(tk.Tk):
         self.btn_browse.configure(text=self._t_str("mot_btn_browse"))
         self.lbl_dt.configure(text=self._t_str("mot_lbl_dt"))
         self.refit_btn.configure(text=self._t_str("mot_btn_update_dt"))
+        self.lbl_cam.configure(text=self._t_str("mot_lbl_cam"))
+        self.lbl_fps.configure(text=self._t_str("mot_lbl_fps"))
+        self.lbl_exp_us.configure(text=self._t_str("mot_lbl_exp_us"))
+        self.lbl_mintrig.configure(text=self._t_str("mot_lbl_mintrig"))
         self.lbl_model.configure(text=self._t_str("mot_lbl_model"))
         self.lbl_metric.configure(text=self._t_str("mot_lbl_metric"))
         self.chk_delay.configure(text=self._t_str("mot_chk_delay"))
@@ -395,6 +435,36 @@ class FluorescenceAnalyzerApp(tk.Tk):
             self.export_path_var.set(self._t_str("mot_export_init"))
         else:
             self._update_status_and_summary()
+        self._check_camera_timing_warning()
+
+    def _on_camera_preset_selected(self, _event=None):
+        preset = CAMERA_PRESETS.get(self.cam_preset_var.get())
+        if preset:
+            self.cam_fps_var.set(f"{preset['max_fps']:g}")
+            self.cam_min_gap_ms_var.set(f"{preset['default_min_trigger_ms']:g}")
+        self._check_camera_timing_warning()
+
+    def _check_camera_timing_warning(self):
+        try:
+            dt_ms = float(self.dt_var.get().strip()) * 1000.0
+            fps = float(self.cam_fps_var.get().strip() or "108")
+            exp_us = float(self.cam_exp_us_var.get().strip() or "200")
+            min_gap_ms = float(self.cam_min_gap_ms_var.get().strip() or "50")
+            res = validate_capture_timing(
+                interval_ms=dt_ms,
+                exposure_us=exp_us,
+                max_fps=fps,
+                min_trigger_ms=min_gap_ms,
+                mode="continuous_frame",
+            )
+            if not res["ok"]:
+                self.warning_var.set(res["message_zh"] if self._lang == "zh" else res["message_en"])
+            else:
+                self.warning_var.set("")
+            return res
+        except Exception:
+            self.warning_var.set("")
+            return None
 
     def _on_mode_selected(self, _event=None):
         idx = self.mode_box.current()
@@ -604,6 +674,7 @@ class FluorescenceAnalyzerApp(tk.Tk):
         self._fit_info = fit_time_curve(self._t, self._y_main, mode=self._fit_mode_key, allow_delay_t0=allow_t0)
 
         self._update_status_and_summary()
+        self._check_camera_timing_warning()
         self._refresh_current_view()
 
     def add_current_to_compare(self):

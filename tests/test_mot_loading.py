@@ -118,6 +118,16 @@ class MotLoadingTests(unittest.TestCase):
                 app._write_compare_csv(cmp_csv)
                 self.assertGreater(single_csv.stat().st_size, 400)
                 self.assertGreater(cmp_csv.stat().st_size, 400)
+
+                # Camera frame-rate guardrail: 0.005 s (5 ms) < 50 ms triggers warning; 0.2 s clears it
+                app.dt_var.set("0.005")
+                app._on_dt_updated()
+                app.update()
+                self.assertIn("5", app.warning_var.get())
+                app.dt_var.set("0.2")
+                app._on_dt_updated()
+                app.update()
+                self.assertEqual(app.warning_var.get(), "")
             finally:
                 app.destroy()
 

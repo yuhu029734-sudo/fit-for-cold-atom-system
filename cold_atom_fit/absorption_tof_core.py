@@ -25,6 +25,8 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter
 from scipy.optimize import curve_fit
 
+from cold_atom_fit.camera_guard import diagnose_absorption_triplet
+
 
 K_BOLTZMANN = 1.380649e-23
 H_PLANCK = 6.62607015e-34
@@ -213,13 +215,20 @@ def group_absorption_triplets(folder: Path):
     return triplets
 
 
-def compute_od_from_triplet(atoms, light, dark, saturation_limit=255.0):
-    """Compute 2D optical depth OD = -ln((atoms - dark) / (light - dark)) with wing-fit mask."""
+def compute_od_from_triplet(atoms, light, dark, saturation_limit=255.0, i_sat_counts=0.0):
+    """Compute 2D optical depth OD = -ln((atoms - dark) / (light - dark)) with wing-fit mask.
+
+    When i_sat_counts > 0, adds the Modified Beer-Lambert high-intensity correction
+    (light - atoms) / i_sat_counts. Also runs 3-frame integrity diagnostics.
+    """
     atoms = np.asarray(atoms, dtype=np.float64)
     light = np.asarray(light, dtype=np.float64)
     dark = np.asarray(dark, dtype=np.float64)
     if not (atoms.shape == light.shape == dark.shape) or atoms.ndim != 2:
         raise ValueError(f"All 3 frames must share identical 2D shape: {atoms.shape}, {light.shape}, {dark.shape}")
+
+    diag = diagnose_absorption_triplet(atoms, light, dark, saturation_limit=saturation_limit)
+    isat_c = max(0.0, float(i_sat_counts or 0.0))
 
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         trans = atoms - dark
@@ -228,6 +237,8 @@ def compute_od_from_triplet(atoms, light, dark, saturation_limit=255.0):
         opaque_core = np.isfinite(trans) & np.isfinite(ref) & (ref > 5.0) & (trans <= 0.75)
         od_raw = np.full(atoms.shape, np.nan, dtype=np.float64)
         od_raw[valid] = -np.log(trans[valid] / ref[valid])
+        if isat_c > 0.0:
+            od_raw[valid] = od_raw[valid] + (light[valid] - atoms[valid]) / isat_c
 
     finite_mask = np.isfinite(od_raw)
     if not np.any(finite_mask) and not np.any(opaque_core):
@@ -237,6 +248,8 @@ def compute_od_from_triplet(atoms, light, dark, saturation_limit=255.0):
     od_clean = np.where(finite_mask, od_raw, fill_val)
     if np.any(opaque_core):
         od_floor = np.log(np.maximum(ref[opaque_core], 1.0) / 0.5)
+        if isat_c > 0.0:
+            od_floor = od_floor + np.maximum(0.0, light[opaque_core] - atoms[opaque_core]) / isat_c
         od_clean[opaque_core] = np.maximum(od_clean[opaque_core], od_floor)
 
     fit_mask = (finite_mask | (ref > 0.0)) & (~opaque_core)
@@ -250,6 +263,9 @@ def compute_od_from_triplet(atoms, light, dark, saturation_limit=255.0):
         "light_sat_fraction": float(np.mean(light >= sat_thresh)),
         "atoms_sat_fraction": float(np.mean(atoms >= sat_thresh)),
         "saturation_limit": float(saturation_limit),
+        "i_sat_counts": isat_c,
+        "triplet_diag": diag,
+        "triplet_warnings": list(diag["codes"]),
     }
 
 
@@ -317,6 +333,8 @@ def fit_signal_frame(
     raw_atoms=None,
     saturation_limit=255.0,
     fit_mask=None,
+    opaque_core_mask=None,
+    triplet_diag=None,
 ):
     """Fit a 2D Gaussian on true physical OD or net fluorescence scale inside ROI."""
     x0_roi, x1_roi, y0_roi, y1_roi = roi_bounds
@@ -390,12 +408,46 @@ def fit_signal_frame(
         float(np.mean(raw_atoms[y0_roi:y1_roi, x0_roi:x1_roi] >= sat_thresh)) if raw_atoms is not None else 0.0
     )
     saturated_warning = bool(roi_light_sat > 0.01 or roi_atoms_sat > 0.01)
+    roi_opaque_frac = (
+        float(np.mean(opaque_core_mask[y0_roi:y1_roi, x0_roi:x1_roi])) if opaque_core_mask is not None else 0.0
+    )
+
+    # Atom-cloud Mean OD over the 2-sigma fitted Gaussian footprint (independent of manual ROI padding)
+    net_roi = roi - bg_fit
+    if is_absorption:
+        if cloud_valid and np.isfinite(sx) and np.isfinite(sy) and sx > 0.5 and sy > 0.5:
+            cloud_mask = (((xx - cx) / (2.0 * sx)) ** 2 + ((yy - cy) / (2.0 * sy)) ** 2) <= 1.0
+            cloud_area_px = int(np.sum(cloud_mask))
+            if cloud_area_px > 0:
+                if roi_opaque_frac > 0.0:
+                    # Reconstruct cloud average using fitted 2D Gaussian model inside opaque core
+                    # and measured OD elsewhere so 8-bit clipping does not underestimate Mean OD.
+                    fitted_roi = _gaussian_2d_flat((xx, yy), amp, cx, cy, sx, sy, 0.0).reshape(roi.shape)
+                    roi_oc = np.asarray(opaque_core_mask[y0_roi:y1_roi, x0_roi:x1_roi], dtype=bool)
+                    eff_net = np.where(roi_oc, fitted_roi, net_roi)
+                    mean_od = float(np.mean(eff_net[cloud_mask]))
+                else:
+                    mean_od = float(np.mean(net_roi[cloud_mask]))
+            else:
+                mean_od = float(amp * (1.0 - math.exp(-2.0)) / 2.0)
+        else:
+            cloud_area_px = 0
+            pos_vals = net_roi[net_roi > 0.0]
+            mean_od = float(np.mean(pos_vals)) if pos_vals.size > 0 else 0.0
+    else:
+        cloud_area_px = 0
+        mean_od = np.nan
+
+    t_diag = triplet_diag if triplet_diag is not None else {"ok": True, "codes": [], "messages_en": [], "messages_zh": []}
 
     return {
         "is_absorption": bool(is_absorption),
         "roi_bounds": tuple(int(v) for v in roi_bounds),
         "amp": amp,
         "peak_observed": float(np.max(sm) - bg_fit),
+        "mean_od": mean_od,
+        "cloud_area_px": cloud_area_px,
+        "opaque_core_fraction": roi_opaque_frac,
         "bg_fit": bg_fit,
         "bg_edge": bg_edge,
         "x0_px": cx + x0_roi if cloud_valid else np.nan,
@@ -403,7 +455,7 @@ def fit_signal_frame(
         "sigma_x_px": sx if cloud_valid else np.nan,
         "sigma_y_px": sy if cloud_valid else np.nan,
         "gaussian_integral_px2": gaussian_integral_px2,
-        "roi_net_sum": float(np.sum(roi - bg_fit)),
+        "roi_net_sum": float(np.sum(net_roi)),
         "r2": r2,
         "cloud_valid": cloud_valid,
         "popt_local": (amp, cx, cy, sx, sy, bg_fit),
@@ -411,6 +463,8 @@ def fit_signal_frame(
         "roi_atoms_sat_fraction": roi_atoms_sat,
         "saturated_warning": saturated_warning,
         "saturation_limit": float(saturation_limit),
+        "triplet_warnings": list(t_diag.get("codes", [])),
+        "triplet_diag": t_diag,
     }
 
 
@@ -453,12 +507,14 @@ def evaluate_records_physics(
 
         if rec["is_absorption"]:
             item["peak_od_fit"] = rec["amp"]
+            item["mean_od"] = float(rec.get("mean_od", np.nan))
             item["atom_number_gauss"] = (
                 float(rec["gaussian_integral_px2"] * (p_eff_m ** 2) / sigma_eff) if rec["cloud_valid"] else 0.0
             )
             item["atom_number_sum"] = float(max(0.0, rec["roi_net_sum"]) * (p_eff_m ** 2) / sigma_eff)
         else:
             item["peak_od_fit"] = np.nan
+            item["mean_od"] = np.nan
             if fluo_alpha_atoms_per_adu is not None and fluo_alpha_atoms_per_adu > 0:
                 alpha = float(fluo_alpha_atoms_per_adu)
                 item["atom_number_gauss"] = float(alpha * rec["gaussian_integral_px2"])
@@ -592,6 +648,51 @@ def fit_tof_expansion(physics_records, times_ms, species="87Rb", pixel_size_um=6
     }
 
 
+def fit_triplet_from_paths(
+    atoms_path: Path,
+    light_path: Path,
+    dark_path: Path,
+    *,
+    roi_half_size=130,
+    manual_roi=None,
+    search_center=None,
+    search_radius=None,
+    saturation_limit=None,
+    i_sat_counts=0.0,
+    label=None,
+):
+    """Load and fit one 3-frame absorption triplet in pixel space (reused by TOF, Scan, and Live Watcher)."""
+    atoms, sat_a = load_image_gray(atoms_path)
+    light, sat_l = load_image_gray(light_path)
+    dark, sat_d = load_image_gray(dark_path)
+    sat_lim = float(saturation_limit) if saturation_limit is not None else max(sat_a, sat_l, sat_d)
+
+    od_info = compute_od_from_triplet(atoms, light, dark, saturation_limit=sat_lim, i_sat_counts=i_sat_counts)
+    od_map = od_info["od_map"]
+    roi_bounds = locate_frame_roi(
+        od_map,
+        roi_half_size=roi_half_size,
+        manual_roi=manual_roi,
+        search_center=search_center,
+        search_radius=search_radius,
+    )
+    px_rec = fit_signal_frame(
+        od_map,
+        roi_bounds,
+        is_absorption=True,
+        raw_light=light,
+        raw_atoms=atoms,
+        saturation_limit=sat_lim,
+        fit_mask=od_info["fit_mask"],
+        opaque_core_mask=od_info["opaque_core_mask"],
+        triplet_diag=od_info["triplet_diag"],
+    )
+    px_rec["label"] = label if label else Path(atoms_path).stem
+    px_rec["files"] = {"atoms": str(atoms_path), "light": str(light_path), "dark": str(dark_path)}
+    px_rec["i_sat_counts"] = float(od_info["i_sat_counts"])
+    return px_rec, od_map, (atoms, light, dark)
+
+
 def analyze_single_absorption_triplet(
     atoms_path: Path,
     light_path: Path,
@@ -606,28 +707,18 @@ def analyze_single_absorption_triplet(
     roi_half_size=130,
     manual_roi=None,
     saturation_limit=None,
+    i_sat_counts=0.0,
 ):
     """Analyze a single 3-frame absorption imaging set (Atoms, Light, Dark)."""
-    atoms, sat_a = load_image_gray(atoms_path)
-    light, sat_l = load_image_gray(light_path)
-    dark, sat_d = load_image_gray(dark_path)
-    sat_lim = float(saturation_limit) if saturation_limit is not None else max(sat_a, sat_l, sat_d)
-
-    od_info = compute_od_from_triplet(atoms, light, dark, saturation_limit=sat_lim)
-    od_map = od_info["od_map"]
-    roi_bounds = locate_frame_roi(od_map, roi_half_size=roi_half_size, manual_roi=manual_roi)
-
-    px_rec = fit_signal_frame(
-        od_map,
-        roi_bounds,
-        is_absorption=True,
-        raw_light=light,
-        raw_atoms=atoms,
-        saturation_limit=sat_lim,
-        fit_mask=od_info["fit_mask"],
+    px_rec, od_map, (atoms, light, dark) = fit_triplet_from_paths(
+        atoms_path,
+        light_path,
+        dark_path,
+        roi_half_size=roi_half_size,
+        manual_roi=manual_roi,
+        saturation_limit=saturation_limit,
+        i_sat_counts=i_sat_counts,
     )
-    px_rec["label"] = Path(atoms_path).stem
-    px_rec["files"] = {"atoms": str(atoms_path), "light": str(light_path), "dark": str(dark_path)}
     phys_rec = evaluate_records_physics(
         [px_rec],
         species=species,
@@ -660,8 +751,10 @@ def analyze_absorption_tof_folder(
     roi_half_size=130,
     manual_roi=None,
     saturation_limit=None,
+    i_sat_counts=0.0,
     excluded_indices=None,
     progress_callback=None,
+    on_record=None,
 ):
     """Analyze a folder of 3-frame absorption TOF shots and fit expansion temperatures."""
     triplets = group_absorption_triplets(folder)
@@ -675,33 +768,19 @@ def analyze_absorption_tof_folder(
     prev_center = None
 
     for idx, trip in enumerate(triplets):
-        atoms, sat_a = load_image_gray(trip["atoms"])
-        light, sat_l = load_image_gray(trip["light"])
-        dark, sat_d = load_image_gray(trip["dark"])
-        sat_lim = float(saturation_limit) if saturation_limit is not None else max(sat_a, sat_l, sat_d)
-
-        od_info = compute_od_from_triplet(atoms, light, dark, saturation_limit=sat_lim)
-        od_map = od_info["od_map"]
-
-        roi_bounds = locate_frame_roi(
-            od_map,
+        px_rec, od_map, (atoms, light, dark) = fit_triplet_from_paths(
+            trip["atoms"],
+            trip["light"],
+            trip["dark"],
             roi_half_size=roi_half_size,
             manual_roi=manual_roi,
             search_center=prev_center,
             search_radius=max(120, int(roi_half_size * 1.6)) if prev_center is not None else None,
-        )
-        px_rec = fit_signal_frame(
-            od_map,
-            roi_bounds,
-            is_absorption=True,
-            raw_light=light,
-            raw_atoms=atoms,
-            saturation_limit=sat_lim,
-            fit_mask=od_info["fit_mask"],
+            saturation_limit=saturation_limit,
+            i_sat_counts=i_sat_counts,
+            label=trip["label"],
         )
         px_rec["index"] = idx
-        px_rec["label"] = trip["label"]
-        px_rec["files"] = {k: str(trip[k]) for k in ("atoms", "light", "dark")}
         if px_rec["cloud_valid"]:
             prev_center = (px_rec["x0_px"], px_rec["y0_px"])
 
@@ -712,6 +791,8 @@ def analyze_absorption_tof_folder(
         pixel_records.append(px_rec)
         if progress_callback is not None:
             progress_callback(idx + 1, count)
+        if on_record is not None:
+            on_record(idx, count, px_rec, od_map, (atoms, light, dark))
 
     physics_records = evaluate_records_physics(
         pixel_records,
@@ -762,6 +843,7 @@ def analyze_single_frame_tof_folder(
     fluo_alpha_atoms_per_adu=None,
     excluded_indices=None,
     progress_callback=None,
+    on_record=None,
 ):
     """Analyze a folder of single-frame TOF images (e.g., fluorescence TOF) with optional common background."""
     folder = Path(folder)
@@ -819,6 +901,8 @@ def analyze_single_frame_tof_folder(
         pixel_records.append(px_rec)
         if progress_callback is not None:
             progress_callback(idx + 1, count)
+        if on_record is not None:
+            on_record(idx, count, px_rec, sig, None)
 
     physics_records = evaluate_records_physics(
         pixel_records,
@@ -884,6 +968,7 @@ def export_records_csv(
             "tof_ms",
             "included_in_tof",
             "cloud_valid",
+            "mean_od",
             "peak_od_or_amp",
             "atom_number_gauss",
             "atom_number_roi_sum",
@@ -895,15 +980,18 @@ def export_records_csv(
             "y0_px",
             "fit_r2",
             "saturated_warning",
+            "triplet_warnings",
         ])
         for i, rec in enumerate(physics_records):
             t_val = f"{times_ms[i]:.4f}" if times_ms is not None and i < len(times_ms) else ""
+            mean_od_val = rec.get("mean_od", np.nan)
             writer.writerow([
                 i,
                 rec.get("label", f"frame_{i}"),
                 t_val,
                 0 if i in excluded else 1,
                 int(rec["cloud_valid"]),
+                f"{mean_od_val:.6f}" if np.isfinite(mean_od_val) else "",
                 f"{rec['amp']:.6f}",
                 f"{rec['atom_number_gauss']:.6e}" if np.isfinite(rec["atom_number_gauss"]) else "",
                 f"{rec['atom_number_sum']:.6e}" if np.isfinite(rec["atom_number_sum"]) else "",
@@ -915,6 +1003,7 @@ def export_records_csv(
                 f"{rec['y0_px']:.2f}" if np.isfinite(rec["y0_px"]) else "",
                 f"{rec['r2']:.5f}",
                 int(rec["saturated_warning"]),
+                ";".join(rec.get("triplet_warnings", [])),
             ])
 
 

@@ -51,9 +51,15 @@ class LauncherHubTests(unittest.TestCase):
         finally:
             app.destroy()
 
-    def test_demo_dataset_generator_creates_all_four_folders(self):
+    def test_demo_dataset_generator_creates_all_five_folders(self):
         demo_root = generate_all_demo_datasets(TMP_BASE / "demo_check")
-        for sub in ("mot_loading_dt_0.2s", "mot_loading_dt_0.4s", "single_absorption_87Rb", "absorption_tof_133Cs"):
+        for sub in (
+            "mot_loading_dt_0.2s",
+            "mot_loading_dt_0.4s",
+            "single_absorption_87Rb",
+            "absorption_tof_133Cs",
+            "frequency_scan_mot_87Rb",
+        ):
             self.assertTrue((demo_root / sub).is_dir())
             self.assertGreater(len(list((demo_root / sub).glob("*.bmp"))), 0)
 

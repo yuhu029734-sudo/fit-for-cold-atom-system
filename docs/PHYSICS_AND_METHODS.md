@@ -70,3 +70,24 @@ $$T_i = \frac{m\,a_i}{k_B}, \qquad \Delta T_i = \frac{m\,\Delta a_i}{k_B}$$
 When $\ge 3$ valid TOF frames exist, the vertical centroid $y_{\mathrm{px}}(t)$ is fitted to a quadratic polynomial $c_0 + c_1 t + c_2 t^2$. Because gravitational acceleration obeys $\Delta y_{\mathrm{obj}} = \frac{1}{2} g t^2$, the inferred magnification is:
 $$M_{\mathrm{grav}} = \frac{2\,|c_2|\,p_{\mathrm{pixel}}}{g}, \qquad g = 9.80665\ \mathrm{m/s^2}$$
 If $R^2_{\mathrm{grav}} \ge 0.92$ and $|M_{\mathrm{grav}} - M| / M > 18\%$, the UI raises a calibration check notice alerting the operator to verify the entered optical magnification $M$.
+
+---
+
+## 4. Atom Cloud Mean OD, Frequency Scan Error Bars & Camera Guardrails
+
+### 4.1 Cloud-Footprint Mean OD & Optional Modified Beer-Lambert
+To ensure **Mean OD** is physically meaningful and invariant to manual ROI padding, it is averaged over pixels inside the fitted $2\sigma$ Gaussian cloud ellipse:
+$$\left(\frac{x - x_0}{2\sigma_x}\right)^2 + \left(\frac{y - y_0}{2\sigma_y}\right)^2 \le 1$$
+When an optional effective camera saturation count $I_{\mathrm{sat,counts}} > 0$ is specified, the high-intensity Modified Beer-Lambert correction is added:
+$$\mathrm{OD}_{\mathrm{corr}}(x, y) = -\ln\!\left(\frac{I_{\mathrm{atoms}} - I_{\mathrm{dark}}}{I_{\mathrm{light}} - I_{\mathrm{dark}}}\right) + \frac{I_{\mathrm{light}} - I_{\mathrm{atoms}}}{I_{\mathrm{sat,counts}}}$$
+
+### 4.2 Multi-Repeat Frequency Scan Statistics & Optional Lorentzian Fit
+For $n$ valid (non-excluded) repeated measurements $\{y_1, \dots, y_n\}$ at frequency $\nu_k$:
+$$\bar{y}(\nu_k) = \frac{1}{n}\sum_{j=1}^n y_j, \qquad \mathrm{SD}(\nu_k) = \sqrt{\frac{1}{n - 1}\sum_{j=1}^n (y_j - \bar{y})^2}, \qquad \mathrm{SEM}(\nu_k) = \frac{\mathrm{SD}(\nu_k)}{\sqrt{n}}$$
+When optional Lorentzian fitting is enabled (e.g., probe absorption spectroscopy), the averaged spectrum is fitted to:
+$$y(\nu) = y_0 + \frac{A}{1 + 4\left(\frac{\nu - \nu_0}{\Gamma_{\mathrm{eff}}}\right)^2}$$
+
+### 4.3 Camera Frame-Rate & Hardware Trigger-Interval Guardrail
+For an external-trigger area-scan camera (such as **MindVision `MV-UB31GC`**, `onsemi MT9V024`, $752\times 480$, **108 FPS** $\implies t_{\mathrm{readout}} \approx 9.26\text{ ms}$), consecutive triggers must satisfy:
+$$T_{\mathrm{trigger}} \ge T_{\mathrm{safe}} = \max\!\left(T_{\min,\mathrm{custom}},\; \tau_{\mathrm{exp}} + \frac{1000}{\mathrm{FPS}_{\max}}\right)$$
+Both the MOT Loading GUI (checking $\Delta t$) and Absorption GUI (checking intra-shot 3-frame trigger gap, distinct from inter-shot TOF step) validate timing continuously and diagnose dropped/swapped/duplicated 3-frame triplets.

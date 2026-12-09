@@ -14,23 +14,27 @@ An interactive, publication-ready Python desktop and CLI analysis suite for cold
 | :---: | :---: |
 | ![MOT Loading Overview](docs/assets/mot_loading_overview.png) | ![Multi-dt Comparison](docs/assets/mot_multi_dt_compare.png) |
 
-| 3-Frame Absorption Imaging (`OD` & Atom Number) | Time-of-Flight (TOF) Thermometry Linear Fit |
+| 3-Frame Absorption Imaging (`OD` & Atom Number) | Atom Cloud Mean OD Analysis (`2-sigma` Footprint) |
 | :---: | :---: |
-| ![Absorption OD Overview](docs/assets/absorption_od_overview.png) | ![TOF Thermometry Fit](docs/assets/tof_thermometry_fit.png) |
+| ![Absorption OD Overview](docs/assets/absorption_od_overview.png) | ![Atom Cloud Mean OD](docs/assets/absorption_mean_od.png) |
+
+| Time-of-Flight (TOF) Thermometry Linear Fit | Frequency Scan Optimization (`N` & `Mean OD +/- SEM`) |
+| :---: | :---: |
+| ![TOF Thermometry Fit](docs/assets/tof_thermometry_fit.png) | ![Frequency Scan Optimization](docs/assets/frequency_scan_mot.png) |
 
 ---
 
 ## Core Modules & Capabilities
 
-| Feature | Module 1: MOT Loading & Lifetime (`mot_loading_ui`) | Module 2: Absorption & TOF (`absorption_tof_ui`) |
+| Feature | Module 1: MOT Loading & Lifetime (`mot_loading_ui`) | Module 2: Absorption, OD, Scan & TOF (`absorption_tof_ui`) |
 | --- | --- | --- |
-| **Input Format** | Sequential grayscale/RGB images (`.bmp`, `.png`, `.tif`, `.jpg`) | 3-frame single shot (`Atoms`, `Light`, `Dark`), 3-frame/step Absorption TOF folder, or 1-frame/step Fluorescence TOF folder |
+| **Input Format** | Sequential grayscale/RGB images (`.bmp`, `.png`, `.tif`, `.jpg`) | 3-frame single shot (`Atoms`, `Light`, `Dark`), Absorption TOF (3 frames/pt), Fluorescence TOF (1 frame/pt), or **Multiple Frequency Scan** (flat folder or frequency subfolders) |
+| **Live Monitoring** | Progress bar + instant $\Delta t$ cache refitting | **Progressive real-time dynamic plotting** during batch processing + **Live Folder Monitor** (auto-fits newly saved camera triplets on disk) |
 | **Atom Species** | Species-agnostic relative atom number / fluorescence flux | Built-in **`87Rb`** (780.24 nm), **`133Cs`** (852.35 nm), and **`85Rb`** D2 constants |
-| **Physical Models** | $I(t) = I_0 + \Delta I \bigl(1 - e^{-\max(t - t_0, 0)/\tau}\bigr)$ & exponential decay | Beer-Lambert $\mathrm{OD} = -\ln\frac{I_a - I_d}{I_0 - I_d}$, $\sigma_{\mathrm{eff}}(s_0, \Delta)$, $\sigma^2(t) = \sigma_0^2 + \frac{k_B T}{m} t^2$ |
-| **Robustness** | Auto-ROI from brightest 20% frames + aperture net sum continuous from 0 atoms | Saturation pixel warning + 8-bit opaque-core wing masking + gravity-drop $M_{\mathrm{grav}}$ cross-check + double-click outlier exclusion |
-| **Cached Recalculation** | Instant $\Delta t$, fit model, delay $t_0$, and metric updates | Instant species, polarization, magnification $M$, detuning, and TOF time updates |
-| **Interactive Views** | 7 views (Overview, Fit, Intensity, Size, Centroid Trajectory, 1D/2D Gaussian Check, Multi-$\Delta t$ Compare) | 5 views (Overview, 2D Map & 1D Slices, TOF $\sigma^2$ vs $t^2$, $N$ & Peak OD vs TOF, Free-Fall Gravity Check) |
-| **Data Export** | 300 DPI PNG / PDF / SVG, frame metrics `.csv`, comparison `.csv`, and `.json` | 300 DPI PNG / PDF / SVG, metadata-annotated `.csv`, and full bundle `.json` |
+| **Physical Models** | $I(t) = I_0 + \Delta I \bigl(1 - e^{-\max(t - t_0, 0)/\tau}\bigr)$ & exponential decay | Beer-Lambert & Modified Beer-Lambert **Mean OD**, $\sigma_{\mathrm{eff}}(s_0, \Delta)$, TOF $\sigma^2(t) = \sigma_0^2 + \frac{k_B T}{m} t^2$, Frequency Scan **Mean $\pm$ SD/SEM** + optional Lorentzian fit |
+| **Hardware Guardrails** | Camera FPS / exposure / minimum frame-interval guardrail (`MV-UB31GC` 108 FPS preset) | 3-frame trigger-gap safety check (`MV-UB31GC` preset), dropped-trigger / swapped-frame / duplicate-frame diagnostics, saturation & opaque-core protection, gravity $M_{\mathrm{grav}}$ check, bad-shot exclusion |
+| **Interactive Views** | 7 views (Overview, Fit, Intensity, Size, Centroid Trajectory, 1D/2D Gaussian Check, Multi-$\Delta t$ Compare) | 7 views (Overview, **Atom Cloud Mean OD**, 2D Map & 1D Slices, TOF $\sigma^2$ vs $t^2$, $N$ & Mean OD vs TOF, Gravity Check, **Frequency Scan Avg $\pm$ Error Bar**) |
+| **Data Export** | 300 DPI PNG / PDF / SVG, frame metrics `.csv`, comparison `.csv`, and `.json` | 300 DPI PNG / PDF / SVG, per-frequency summary `.csv` (Mean/SD/SEM), raw frame `.csv`, and `.json` |
 
 ---
 
@@ -72,7 +76,7 @@ Click **`Generate Synthetic Demo Datasets...`** inside the Launcher Hub, or run:
 python examples/generate_demo_datasets.py --out ./demo_datasets
 ```
 
-This creates four ready-to-analyze folders (`mot_loading_dt_0.2s`, `mot_loading_dt_0.4s`, `single_absorption_87Rb`, and `absorption_tof_133Cs`) so you can verify every fitting workflow right away.
+This creates five ready-to-analyze folders (`mot_loading_dt_0.2s`, `mot_loading_dt_0.4s`, `single_absorption_87Rb`, `absorption_tof_133Cs`, and `frequency_scan_mot_87Rb`) so you can verify every fitting workflow right away.
 
 ---
 
@@ -102,10 +106,13 @@ fit-for-cold-atom-system/
 │   ├── __main__.py               # `python -m cold_atom_fit` unified entry point
 │   ├── i18n.py                   # Bilingual EN / 中文 UI string registry
 │   ├── launcher_hub.py           # Dual-module Launcher Hub & demo dataset button
+│   ├── camera_guard.py           # Camera FPS/trigger-interval guardrails & 3-frame diagnostics
+│   ├── live_watcher.py           # Write-stable live folder watcher for incoming camera triplets
 │   ├── mot_loading_core.py       # MOT fluorescence 2D Gaussian & exponential fitting engine
 │   ├── mot_loading_ui.py         # MOT loading/lifetime interactive Tkinter GUI
-│   ├── absorption_tof_core.py    # 3-frame OD, Rb/Cs cross-sections & TOF regression engine
-│   └── absorption_tof_ui.py      # Absorption & TOF interactive Tkinter GUI
+│   ├── absorption_tof_core.py    # 3-frame Mean OD, Rb/Cs cross-sections & TOF regression engine
+│   ├── frequency_scan_core.py    # Multiple frequency scan, repeat averaging, SD/SEM & Lorentzian fit
+│   └── absorption_tof_ui.py      # Unified Absorption, Mean OD, Live Monitor, Scan & TOF GUI
 ├── docs/
 │   ├── PHYSICS_AND_METHODS.md    # Derivations, Steck D2 constants & error mitigation
 │   ├── USER_GUIDE.md             # Step-by-step operating manual & CSV/JSON schemas
@@ -113,8 +120,11 @@ fit-for-cold-atom-system/
 ├── examples/
 │   └── generate_demo_datasets.py # Synthetic cold-atom image & showcase figure generator
 ├── tests/
+│   ├── test_camera_guard.py      # Camera timing guard & dropped-frame diagnostic tests
+│   ├── test_frequency_scan.py    # Frequency grouping, SD/SEM error bars & Lorentzian tests
+│   ├── test_live_watcher.py      # Live folder watcher & write-stability tests
 │   ├── test_mot_loading.py       # MOT loading/decay & GUI unit tests
-│   ├── test_absorption_tof.py    # Absorption OD, Rb/Cs TOF & GUI unit tests
+│   ├── test_absorption_tof.py    # Absorption OD, Rb/Cs TOF, live scan & GUI unit tests
 │   └── test_launcher_hub.py      # Launcher Hub, i18n & BMP safety tests
 ├── run_cold_atom_fit.cmd         # Windows 1-click launcher
 ├── run_cold_atom_fit.sh          # Linux/macOS launcher

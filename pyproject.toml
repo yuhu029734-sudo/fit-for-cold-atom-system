@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fit-for-cold-atom-system"
-version = "1.0.0"
-description = "Interactive cold-atom optical imaging and dynamical fitting suite for MOT fluorescence loading/lifetime and 3-frame absorption/TOF thermometry."
+version = "1.1.0"
+description = "Interactive cold-atom optical imaging and dynamical fitting suite for MOT fluorescence loading/lifetime, Mean OD, live frequency-scan optimization, and TOF thermometry."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.8"
